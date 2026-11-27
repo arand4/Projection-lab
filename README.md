@@ -1,6 +1,6 @@
 # Projection Lab
 
-![Torus Projection](Torus%20Projection.png)
+![Projection Lab: the globe at sunset over the Middle East, with city lights, an aurora and the atmosphere](screenshot.jpg)
 
 An interactive playground for seeing how maps bend the world. Watch the Earth morph smoothly between flat map projections (Plate Carrée, Mercator, Gall–Peters, Robinson, Sinusoidal, Transverse) and 3D shapes (globe, cylinder, cone, disc world, torus), then fly around it like Google Earth: zoom from space down to street level, tilt to see real 3D mountains, and watch sun shadows, city lights, live clouds and auroras for any time and date. Every map source is free and needs no API key. Built with React, Three.js and TypeScript.
 This project was basically entirely programmed by AI.
