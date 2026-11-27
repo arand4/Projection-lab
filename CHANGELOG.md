@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-27 — Clouds and fixes
+
+- **Nicer clouds.** Puffy low cloud, smooth mid-level sheets and thin streaky cirrus, with thin veils at the edges and thicker cores. Weather-system swirls from far away, small cumulus cells close up. Brighter sunlit tops, softer shading, a bright rim towards the sun.
+- **Cloud shadows** on the ground below the clouds.
+- **Weather is kept for 3 hours**, so the clouds show straight away on the next visit.
+- **Atmosphere no longer flickers** when tilted low, standing still or moving.
+- **Grabbing near the poles** now moves the globe the same way as anywhere else.
+
 ## 2026-11-27 — Graphics overhaul
 
 ### Maps and detail

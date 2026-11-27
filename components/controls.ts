@@ -17,7 +17,7 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const wrapPi = (a: number) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
 const Y = new THREE.Vector3(0, 1, 0);
 
-interface Sample { t: number; a: number; b: number }
+interface Sample { t: number; a: number; b: number; rot?: THREE.Vector3 }
 
 export class MapControls {
   target = new THREE.Vector3();          // centre of the shape (3D) or point on the map plane (flat)
@@ -43,7 +43,7 @@ export class MapControls {
   private pinchDist = 0;
   private pinchAngle = 0;
   private samples: Sample[] = [];
-  private fling: { a: number; b: number; plane: boolean } | null = null;
+  private fling: { a: number; b: number; plane: boolean; spin?: THREE.Vector3 } | null = null;
   private tiltGoal: { tilt: number; heading: number } | null = null;
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
@@ -104,6 +104,26 @@ export class MapControls {
     cam.updateMatrixWorld();
   }
 
+  /** Local frame (up, east, north) at the spot below the untilted camera. */
+  private frame() {
+    const up = this.base.clone().sub(this.target).normalize();
+    const east = new THREE.Vector3().crossVectors(Y, up);
+    if (east.lengthSq() < 1e-10) east.set(1, 0, 0);
+    east.normalize();
+    const north = new THREE.Vector3().crossVectors(up, east);
+    return { up, east, north };
+  }
+
+  /** Turn the whole camera rig about the centre, keeping what is "up" on screen (no sudden swings at the poles). */
+  private rotateRig(q: THREE.Quaternion) {
+    const f0 = this.frame();
+    const facing = f0.north.clone().multiplyScalar(Math.cos(this.heading)).addScaledVector(f0.east, Math.sin(this.heading)).applyQuaternion(q);
+    const off = this.base.clone().sub(this.target).applyQuaternion(q);
+    this.base.copy(this.target).add(off);
+    const f1 = this.frame();
+    this.heading = Math.atan2(facing.dot(f1.east), facing.dot(f1.north));
+  }
+
   /** The untilted camera as angles around the target (Y up). */
   getAngles() {
     const off = this.base.clone().sub(this.target);
@@ -148,13 +168,11 @@ export class MapControls {
       this.apply();
       return d;
     }
-    const rel = P.clone().sub(this.target);
-    const r = rel.length();
+    const r = P.clone().sub(this.target).length();
     if (r < 1e-6) return null;
-    const azP = Math.atan2(rel.x, rel.z);
-    const elP = Math.asin(clamp(rel.y / r, -1, 1));
-    let totalA = 0, totalB = 0;
-    for (let it = 0; it < 5; it++) {
+    const to = P.clone().sub(this.target).normalize();
+    const total = new THREE.Quaternion();
+    for (let it = 0; it < 3; it++) {
       const ray = this.ray(x, y);
       let hit = ray.intersectSphere(new THREE.Sphere(this.target, r), new THREE.Vector3());
       if (!hit) {
@@ -162,17 +180,20 @@ export class MapControls {
         const cp = ray.closestPointToPoint(this.target, new THREE.Vector3());
         hit = cp.sub(this.target).setLength(r).add(this.target);
       }
-      const h = hit.sub(this.target);
-      // limit each step: near the poles a tiny cursor move can mean a half turn
-      const dA = clamp(wrapPi(azP - Math.atan2(h.x, h.z)), -0.35, 0.35);
-      const dE = clamp(elP - Math.asin(clamp(h.y / r, -1, 1)), -0.35, 0.35);
-      const a = this.getAngles();
-      this.setAngles(a.theta + dA, a.elev + dE, a.dist);
-      totalA += dA;
-      totalB += dE;
-      if (Math.abs(dA) + Math.abs(dE) < 1e-8) break;
+      const from = hit.sub(this.target).normalize();
+      const ang = from.angleTo(to);
+      if (ang < 1e-9) break;
+      const q = new THREE.Quaternion().setFromUnitVectors(from, to);
+      if (ang > 0.5) q.slerp(new THREE.Quaternion(), 1 - 0.5 / ang); // no wild jumps past the edge
+      this.rotateRig(q);
+      this.apply();
+      total.premultiply(q);
     }
-    return new THREE.Vector3(totalA, totalB, 0);
+    // as a rotation vector (axis * angle), for flings
+    const w = Math.min(Math.max(total.w, -1), 1);
+    const angle = 2 * Math.acos(w);
+    const sn = Math.sqrt(Math.max(1 - w * w, 0));
+    return sn > 1e-9 ? new THREE.Vector3(total.x, total.y, total.z).multiplyScalar(angle / sn) : new THREE.Vector3();
   }
 
   /* ---------- zoom ---------- */
@@ -191,11 +212,14 @@ export class MapControls {
       this.apply();
       return;
     }
-    const a = this.getAngles();
-    const surfaceDist = P ? this.camera.position.distanceTo(P) : Math.max(a.dist * 0.5, 1);
+    const off = this.base.clone().sub(this.target);
+    const dist = off.length();
+    const surfaceDist = P ? this.camera.position.distanceTo(P) : Math.max(dist * 0.5, 1);
     const newSurface = Math.max(surfaceDist * factor, this.minGap);
     const minDist = this.pivotRadius + this.minGap;
-    this.setAngles(a.theta, a.elev, Math.max(a.dist - (surfaceDist - newSurface), minDist));
+    const nd = Math.min(Math.max(dist - (surfaceDist - newSurface), minDist), this.maxDistance);
+    this.base.copy(this.target).add(off.setLength(nd));
+    this.apply();
     if (P) this.solveGrab(P, x, y);
   }
 
@@ -217,6 +241,9 @@ export class MapControls {
         const d = new THREE.Vector3(f.a * dt, f.b * dt, 0);
         this.base.add(d);
         this.target.add(d);
+      } else if (f.spin) {
+        const ang = f.spin.length() * dt;
+        if (ang > 0) { this.rotateRig(new THREE.Quaternion().setFromAxisAngle(f.spin.clone().normalize(), ang)); this.apply(); }
       } else {
         const a = this.getAngles();
         this.setAngles(a.theta + f.a * dt, a.elev + f.b * dt, a.dist);
@@ -224,13 +251,15 @@ export class MapControls {
       const decay = Math.exp(-3.2 * dt);
       f.a *= decay;
       f.b *= decay;
-      if (Math.hypot(f.a, f.b) < (f.plane ? 0.02 : 0.0005)) this.fling = null;
+      f.spin?.multiplyScalar(decay);
+      const speed = f.spin ? f.spin.length() : Math.hypot(f.a, f.b);
+      if (speed < (f.plane ? 0.02 : 0.0005)) this.fling = null;
     }
     if (this.autoRotate && this.mode === 'none' && !this.fling && this.is3D()) {
-      const a = this.getAngles();
       // slower the closer you are, so the ground never races past
-      const alt = Math.max(a.dist - this.pivotRadius, 0);
-      this.setAngles(a.theta + dt * 0.12 * Math.min(1, alt / 150), a.elev, a.dist);
+      const alt = Math.max(this.base.distanceTo(this.target) - this.pivotRadius, 0);
+      this.rotateRig(new THREE.Quaternion().setFromAxisAngle(Y, dt * 0.12 * Math.min(1, alt / 150)));
+      this.apply();
     }
     if (this.tiltGoal) {
       const k = Math.min(dt * 5, 1);
@@ -313,7 +342,7 @@ export class MapControls {
     const dy = e.clientY - this.last.y;
     if (this.mode === 'grab' && this.grabPoint) {
       const moved = this.solveGrab(this.grabPoint, e.clientX, e.clientY);
-      if (moved) this.samples.push({ t: now, a: moved.x, b: moved.y });
+      if (moved) this.samples.push(this.is3D() ? { t: now, a: 0, b: 0, rot: moved } : { t: now, a: moved.x, b: moved.y });
     } else if (this.mode === 'tilt') {
       this.tiltTurn(dx, dy);
     } else if (this.mode === 'turn' && this.is3D()) {
@@ -349,7 +378,9 @@ export class MapControls {
       const a = recent.reduce((s, r) => s + r.a, 0) / span;
       const b = recent.reduce((s, r) => s + r.b, 0) / span;
       const plane = !this.is3D() && this.mode === 'grab';
-      if (Math.hypot(a, b) > (plane ? 0.5 : 0.08)) this.fling = { a, b, plane };
+      const spin = recent.some((r) => r.rot) ? recent.reduce((v, r) => (r.rot ? v.add(r.rot) : v), new THREE.Vector3()).divideScalar(span) : undefined;
+      if (spin) { if (spin.length() > 0.08) this.fling = { a: 0, b: 0, plane: false, spin }; }
+      else if (Math.hypot(a, b) > (plane ? 0.5 : 0.08)) this.fling = { a, b, plane };
     }
     this.mode = 'none';
     this.grabPoint = null;

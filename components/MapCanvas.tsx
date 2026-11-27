@@ -97,6 +97,50 @@ const commonGlsl = /* glsl */ `
   ${clipGlsl}
 `;
 
+// Noise and cover lookup shared by the clouds and their shadows on the ground
+const cloudNoiseGlsl = /* glsl */ `
+  float cHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  float cNoise(vec3 x) {
+    vec3 i = floor(x); vec3 f = fract(x); f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);   // smoother: no visible grid
+    return mix(mix(mix(cHash(i), cHash(i + vec3(1,0,0)), f.x), mix(cHash(i + vec3(0,1,0)), cHash(i + vec3(1,1,0)), f.x), f.y),
+               mix(mix(cHash(i + vec3(0,0,1)), cHash(i + vec3(1,0,1)), f.x), mix(cHash(i + vec3(0,1,1)), cHash(i + vec3(1,1,1)), f.x), f.y), f.z);
+  }
+  // how much of an octave of this size can be seen (fades out below a pixel)
+  float cloudDetail(float footprint, float freq) { return 1.0 - smoothstep(0.3, 0.9, footprint * freq); }
+  // drifting, gently warped domain so shapes look organic
+  vec3 cloudDomain(vec3 p, float time) {
+    vec3 q = p + vec3(time * 0.0012, 0.0, time * 0.0007);
+    // big slow swirls (weather-system size), then a smaller wobble
+    q += (vec3(cNoise(q * 0.12), cNoise(q * 0.12 + 7.3), cNoise(q * 0.12 + 13.1)) - 0.5) * 2.2;
+    q += (vec3(cNoise(q * 0.9), cNoise(q * 0.9 + 7.3), cNoise(q * 0.9 + 13.1)) - 0.5) * 0.45;
+    return q;
+  }
+  // billowy shape: octaves fade to their average when smaller than a pixel (no sparkle from afar)
+  float cloudShape(vec3 q, float footprint, float rough) {
+    // five octaves from weather-system size (~900 km) down to ~5 km; each fades out once it is smaller than a pixel
+    const mat3 R1 = mat3(0.80, 0.36, -0.48, -0.60, 0.48, -0.64, 0.0, 0.80, 0.60);
+    float w0 = cloudDetail(footprint, 0.14), w1 = cloudDetail(footprint, 0.45), w2 = cloudDetail(footprint, 1.4);
+    float w3 = cloudDetail(footprint, 4.2), w4 = cloudDetail(footprint, 12.5), w5 = cloudDetail(footprint, 38.0);
+    vec3 q1 = R1 * q, q2 = R1 * q1, q3 = R1 * q2, q4 = R1 * q3, q5 = R1 * q4;
+    float n = mix(0.5, cNoise(q * 0.14), w0) * 0.22;
+    n += mix(0.5, cNoise(q1 * 0.45), w1) * 0.25;
+    n += (w2 > 0.0 ? mix(0.5, mix(cNoise(q2 * 1.4), 1.0 - abs(cNoise(q2 * 1.4) * 2.0 - 1.0), rough * 0.6), w2) : 0.5) * 0.24;
+    n += (w3 > 0.0 ? mix(0.5, 1.0 - abs(cNoise(q3 * 4.2) * 2.0 - 1.0), w3 * rough) : 0.5) * 0.17;
+    n += (w4 > 0.0 ? mix(0.5, 1.0 - abs(cNoise(q4 * 12.5) * 2.0 - 1.0), w4 * (0.4 + 0.6 * rough)) : 0.5) * 0.12;
+    n += (w5 > 0.0 ? mix(0.5, cNoise(q5 * 38.0), w5) : 0.5) * 0.08;
+    return n;
+  }
+  // smoothed cover lookup (wobbled so the 10 degree data grid never shows)
+  vec3 coverAt(vec3 dir, sampler2D tex) {
+    dir = normalize(dir + (vec3(cNoise(dir * 3.0), cNoise(dir * 3.0 + 11.0), cNoise(dir * 3.0 + 23.0)) - 0.5) * 0.16
+                    + (vec3(cNoise(dir * 9.0), cNoise(dir * 9.0 + 5.0), cNoise(dir * 9.0 + 17.0)) - 0.5) * 0.05);
+    float lat = asin(clamp(dir.y, -1.0, 1.0)) * 180.0 / PI;
+    float lon = atan(dir.x, dir.z) * 180.0 / PI;
+    vec2 uv = vec2((lon + 185.0) / 360.0, clamp((lat + 85.0) / 170.0, 0.0, 1.0));
+    return texture2D(tex, uv).rgb;
+  }
+`;
+
 const mapVertexShader = /* glsl */ `
   ${commonGlsl}
   ${levelDecl('uE', 4)}
@@ -289,9 +333,14 @@ const mapFragmentShader = /* glsl */ `
   uniform vec3 uFogColor;     // haze far away when low down (linear)
   uniform float uFogAmount;
   uniform float uFogDist;     // distance at which about 63% of the haze shows
+  uniform sampler2D uCloudCover;
+  uniform float uCloudShadow;  // 0..1, globe with clouds on
+  uniform float uCloudR;       // radius of the cloud layer the shadows come from
   uniform vec4 uDetailRect;   // x0, y0, x1, y1 in map uv
   uniform float uDetailOn;
   uniform float uIsDetail;
+
+  ${cloudNoiseGlsl}
 
   vec4 sampleWrapped(sampler2D tex, vec2 uv) {
     vec2 dx = dFdx(uv), dy = dFdy(uv);
@@ -418,6 +467,7 @@ const mapFragmentShader = /* glsl */ `
     dRx.x -= uRef.x * floor(dRx.x / uRef.x + 0.5);
     dRy.x -= uRef.x * floor(dRy.x / uRef.x + 0.5);
     float pix = max(length(dRx), length(dRy)); // reference tiles per screen pixel
+    float groundFoot = max(length(dFdx(vWorldPos)), length(dFdy(vWorldPos))); // world units per pixel
 
     // ---------- base map: whole-world picture, then ever finer tile windows ----------
     vec3 col = vec3(0.03, 0.07, 0.12);
@@ -501,6 +551,19 @@ const mapFragmentShader = /* glsl */ `
       vec3 waterCol = mix(col, deep, uIsImagery > 0.5 ? 0.5 : 0.3);
       float rip = clamp(0.8 + 1.4 * (dot(nGeo, L) - dot(geoN, L)), 0.55, 1.35);
       col = mix(col, waterCol * rip, wfx);
+    }
+
+    // ---------- cloud shadows (globe): look up the low/mid cloud above, towards the sun ----------
+    float sUpC = dot(geoN, S);
+    if (uCloudShadow > 0.001 && sUpC > 0.0) {
+      // the point on the cloud layer that lies between this spot and the sun
+      vec3 pc = geoN * 50.0 + S * (uCloudR - 50.0) / max(sUpC, 0.12);
+      vec3 cov = coverAt(normalize(pc), uCloudCover);
+      vec3 q = cloudDomain(pc, uTime);
+      float lowS = smoothstep(1.0 - cov.r, 1.0 - cov.r + 0.3, cloudShape(q, groundFoot, 1.0)) * (0.6 + 0.4 * cov.r);
+      float midS = smoothstep(1.0 - cov.g, 1.0 - cov.g + 0.35, cloudShape(q * 0.7, groundFoot * 0.7, 0.55)) * 0.5;
+      float shade = max(lowS, midS) * uCloudShadow * smoothstep(0.0, 0.15, sUpC);
+      col *= 1.0 - shade * 0.45;
     }
 
     // ---------- shadows: like a shade map, cool and see-through ----------
@@ -885,7 +948,7 @@ const cloudVertexShader = /* glsl */ `
 
 const cloudFragmentShader = /* glsl */ `
   varying vec3 vWorld;
-  uniform sampler2D uCover;     // r = low, g = mid, b = high cloud cover (0..1), equirectangular, 10 degree cells
+  uniform sampler2D uCover;     // r = low, g = mid, b = high cloud cover (0..1), equirectangular
   uniform float uOpacity;
   uniform float uR;             // ground
   uniform float uRb;            // cloud base
@@ -895,47 +958,45 @@ const cloudFragmentShader = /* glsl */ `
   uniform float uTime;
   uniform float uPixelAngle;    // radians per screen pixel
   #define PI 3.14159265359
+  ${cloudNoiseGlsl}
 
-  float hash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
-  float noise(vec3 x) {
-    vec3 i = floor(x); vec3 f = fract(x); f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1,0,0)), f.x), mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x), mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
-  }
+  float hg(float c, float g) { float g2 = g * g; return (1.0 - g2) / pow(1.0 + g2 - 2.0 * g * c, 1.5) / (4.0 * PI); }
 
-  vec3 coverAt(vec3 dir) {
-    // wobble the lookup a little so the data grid never shows
-    dir = normalize(dir + (vec3(noise(dir * 7.0), noise(dir * 7.0 + 11.0), noise(dir * 7.0 + 23.0)) - 0.5) * 0.07);
-    float lat = asin(clamp(dir.y, -1.0, 1.0)) * 180.0 / PI;
-    float lon = atan(dir.x, dir.z) * 180.0 / PI;
-    vec2 uv = vec2((lon + 185.0) / 360.0, clamp((lat + 85.0) / 170.0, 0.0, 1.0));
-    return texture2D(uCover, uv).rgb;
-  }
-
-  // density at a point; footprint = size of one pixel there (fades detail that would shimmer)
+  // Cloud density. Low cloud: puffy heaps. Mid: smooth sheets. High: thin streaks along the wind.
   float density(vec3 p, float footprint) {
     float r = length(p);
     float h = (r - uRb) / (uRt - uRb);              // 0 at cloud base, 1 at the top
     if (h < 0.0 || h > 1.0) return 0.0;
-    vec3 cov = coverAt(p / r);
-    // which layer we are in: low clouds are thick, high clouds thin streaks
-    float low = cov.r * smoothstep(0.0, 0.05, h) * (1.0 - smoothstep(0.18, 0.3, h));
-    float mid = cov.g * smoothstep(0.2, 0.3, h) * (1.0 - smoothstep(0.5, 0.62, h));
-    float high = cov.b * smoothstep(0.62, 0.72, h) * (1.0 - smoothstep(0.92, 1.0, h)) * 0.6;
-    float cover = max(max(low, mid), high);
-    if (cover < 0.02) return 0.0;
-    vec3 q = p + vec3(uTime * 0.0012, 0.0, uTime * 0.0007);   // slow drift
-    // every octave fades to its average once it is smaller than a pixel (no sparkle from afar)
-    float w0 = 1.0 - smoothstep(0.1, 0.35, footprint * 0.9);
-    float w1 = 1.0 - smoothstep(0.1, 0.35, footprint * 3.2);
-    float w2 = 1.0 - smoothstep(0.1, 0.35, footprint * 11.0);
-    float w3 = 1.0 - smoothstep(0.1, 0.35, footprint * 37.0);
-    float n = mix(0.5, noise(q * 0.9), w0) * 0.35
-            + mix(0.5, noise(q * 3.2), w1) * 0.33
-            + (w2 > 0.0 ? mix(0.5, noise(q * 11.0), w2) : 0.5) * 0.21
-            + (w3 > 0.0 ? mix(0.5, noise(q * 37.0), w3) : 0.5) * 0.11;
-    float soft = mix(0.5, 0.16, w1);
-    return smoothstep(1.0 - cover - soft * 0.5, 1.0 - cover + soft * 0.5, n) * cover;
+    vec3 n = p / r;
+    vec3 cov = coverAt(n, uCover);
+    float lowT = smoothstep(0.0, 0.04, h) * (1.0 - smoothstep(0.16, 0.34, h));
+    float midT = smoothstep(0.26, 0.34, h) * (1.0 - smoothstep(0.52, 0.62, h));
+    float highT = smoothstep(0.7, 0.78, h) * (1.0 - smoothstep(0.92, 1.0, h));
+    float lowC = cov.r * lowT, midC = cov.g * midT, highC = cov.b * highT;
+    if (max(max(lowC, midC), highC) < 0.02) return 0.0;
+    vec3 q = cloudDomain(p, uTime);
+    float d = 0.0;
+    if (lowC > 0.0) {
+      // heaps: rounder tops, flat bases
+      float sh = cloudShape(q, footprint, 1.0);
+      float top = 1.0 - smoothstep(0.0, 0.32, h) * 0.55;      // heaps narrow towards their tops
+      float e0 = 1.0 - lowC * top;
+      float edge = smoothstep(e0, e0 + mix(0.26, 0.07, cloudDetail(footprint, 12.5)), sh);
+      float core = smoothstep(e0, e0 + 0.4, sh);                 // thicker towards the middle of each heap
+      d = max(d, edge * (0.18 + 1.6 * core * core) * (0.55 + 0.45 * lowC));
+    }
+    if (midC > 0.0) {
+      float sh = cloudShape(q * 0.7, footprint * 0.7, 0.55);
+      d = max(d, smoothstep(1.0 - midC, 1.0 - midC + 0.26, sh) * (0.18 + 0.37 * smoothstep(1.0 - midC, 1.0 - midC + 0.5, sh)));
+    }
+    if (highC > 0.0) {
+      // streaks: squash the noise along the local east-west direction
+      vec3 east = normalize(cross(vec3(0.0, 1.0, 0.0), n) + 1e-5);
+      vec3 qs = q - east * dot(q, east) * 0.8;
+      float sh = cloudShape(qs * 1.4, footprint * 1.4, 0.7);
+      d = max(d, smoothstep(1.0 - highC * 0.8, 1.0 - highC * 0.8 + 0.3, sh) * 0.22);
+    }
+    return d;
   }
 
   vec2 sphereHit(vec3 ro, vec3 rd, float R) {
@@ -955,34 +1016,41 @@ const cloudFragmentShader = /* glsl */ `
     float t0 = max(top.x, 0.0);
     float t1 = top.y;
     vec2 ground = sphereHit(ro, rd, uR);
-    if (ground.x > 0.0) t1 = min(t1, ground.x);           // stop at the ground
+    if (ground.x > 0.0) t1 = min(t1, ground.x);
     vec2 base = sphereHit(ro, rd, uRb);
-    // above the clouds looking down: march from the top to the cloud base only
     if (base.x > t0 && base.x < t1) t1 = base.x;
     if (t1 <= t0) discard;
 
-    const int STEPS = 20;
+    const int STEPS = 24;
     float dt = (t1 - t0) / float(STEPS);
+    // jitter the start a little per pixel so the steps don't show as bands
+    float jit = 0.5;
     float trans = 1.0;
     vec3 col = vec3(0.0);
     vec3 S = normalize(uSun);
+    float cosA = dot(rd, S);
+    float phase = mix(hg(cosA, 0.6), hg(cosA, -0.2), 0.35) * 4.0 * PI;   // bright rim towards the sun
+    float thick = uRt - uRb;
     for (int i = 0; i < STEPS; i++) {
-      float t = t0 + (float(i) + 0.5) * dt;
+      float t = t0 + (float(i) + jit) * dt;
       vec3 p = ro + rd * t;
       float foot = t * uPixelAngle;
       float d = density(p, foot);
-      if (d <= 0.001) continue;
-      // light: how much cloud lies towards the sun, and is the sun up here
-      float toward = density(p + S * (uRt - uRb) * 0.6, foot);
+      if (d <= 0.002) continue;
+      // light reaching this point: cloud between it and the sun (two samples)
+      float tow = density(p + S * thick * 0.18, foot * 4.0) + density(p + S * thick * 0.5, foot * 8.0) * 0.7;
       float sunUp = dot(normalize(p), S);
-      float day = mix(1.0, smoothstep(-0.12, 0.08, sunUp), uDayNight);
-      vec3 lightCol = mix(vec3(1.0, 0.62, 0.38), vec3(1.0, 0.98, 0.95), smoothstep(-0.05, 0.3, sunUp));
-      float lit = exp(-toward * 3.0) * 0.85 + 0.15;
-      vec3 c = lightCol * lit * day + vec3(0.35, 0.45, 0.6) * 0.12 * day + vec3(0.02, 0.025, 0.04);
-      float a = 1.0 - exp(-d * dt * 260.0);
+      float day = mix(1.0, smoothstep(-0.12, 0.06, sunUp), uDayNight);
+      vec3 sunCol = mix(vec3(1.0, 0.55, 0.32), vec3(1.0, 0.97, 0.92), smoothstep(-0.02, 0.35, sunUp));
+      float beer = max(exp(-tow * 4.0), 0.22 * exp(-tow * 0.6));   // multiple scattering keeps cores from going grey
+      float powder = 1.0 - exp(-d * 6.0);                      // thin edges glow, dense cores are darker
+      float hNorm = clamp((length(p) - uRb) / thick, 0.0, 1.0);
+      vec3 amb = mix(vec3(0.42, 0.48, 0.58), vec3(0.7, 0.78, 0.9), hNorm);   // darker cloud bases
+      vec3 c = sunCol * beer * mix(0.6, 1.0, powder) * mix(1.0, phase, 0.6) * 1.1 * day + amb * 0.55 * mix(0.05, 1.0, day);
+      float a = 1.0 - exp(-d * dt * 190.0);
       col += trans * a * c;
       trans *= 1.0 - a;
-      if (trans < 0.02) break;
+      if (trans < 0.015) break;
     }
     float alpha = (1.0 - trans) * uOpacity;
     if (alpha < 0.003) discard;
@@ -1193,6 +1261,9 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       uFogColor: { value: new THREE.Vector3(0.35, 0.58, 0.89) },
       uFogAmount: { value: 0 },
       uFogDist: { value: 1.5 },
+      uCloudCover: { value: null as unknown as THREE.Texture },
+      uCloudShadow: { value: 0 },
+      uCloudR: { value: SPHERE_RADIUS * (1 + 2.5 / 6371) },
       uDetailOn: { value: 0 },
       uIsDetail: { value: 0 },
       uTime: { value: 0 },
@@ -1345,6 +1416,9 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       side: THREE.BackSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
+      // the shader already knows where the Earth blocks the glow; a depth test here fought with
+      // the globe's edge and made the rim shimmer
+      depthTest: false,
     });
     const atmoGeometry = new THREE.SphereGeometry(ATMO_RADIUS, 96, 64);
     const atmosphere = new THREE.Mesh(atmoGeometry, atmoMaterial);
@@ -1574,6 +1648,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
     coverTex.minFilter = THREE.LinearFilter;
     coverTex.needsUpdate = true;
     const R_CLOUD_TOP = SPHERE_RADIUS * (1 + 12 / 6371);
+    material.uniforms.uCloudCover.value = coverTex;
     const cloudMaterial = new THREE.ShaderMaterial({
       vertexShader: cloudVertexShader,
       fragmentShader: cloudFragmentShader,
@@ -1592,6 +1667,37 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
     let cloudsLoaded = false;
     let cloudsLoading = false;
     let cloudsFetchedAt = 0;
+    function upsampleCover() {
+      // Catmull-Rom upsampling (wraps around in longitude)
+      const cr = (p0: number, p1: number, p2: number, p3: number, t: number) =>
+        0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
+      const raw = (i: number, j: number, c: number) => coverRaw[(Math.min(Math.max(j, 0), 16) * 36 + ((i % 36) + 36) % 36) * 3 + c];
+      for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
+        const fx = (x + 0.5) / 4 - 0.5, fy = (y + 0.5) / 4 - 0.5;
+        const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
+        for (let c = 0; c < 3; c++) {
+          const rowsI = [-1, 0, 1, 2].map((dj) => cr(raw(ix - 1, iy + dj, c), raw(ix, iy + dj, c), raw(ix + 1, iy + dj, c), raw(ix + 2, iy + dj, c), tx));
+          const v = cr(rowsI[0], rowsI[1], rowsI[2], rowsI[3], ty);
+          coverData[(y * CW + x) * 4 + c] = Math.round(Math.min(Math.max(v, 0), 1) * 255);
+        }
+        coverData[(y * CW + x) * 4 + 3] = 255;
+      }
+      coverTex.needsUpdate = true;
+    }
+    const CLOUD_CACHE = 'projection-lab-clouds-v1';
+    const CLOUD_REFRESH = 3 * 60 * 60 * 1000;
+    const applyCover = (rows: number[][]) => {
+      rows.forEach((c, k) => { coverRaw[k * 3] = c[0]; coverRaw[k * 3 + 1] = c[1]; coverRaw[k * 3 + 2] = c[2]; });
+      upsampleCover();
+      cloudsLoaded = true;
+    };
+    try {
+      const cached = JSON.parse(localStorage.getItem(CLOUD_CACHE) || 'null');
+      if (cached && Array.isArray(cached.rows) && cached.rows.length === 612) {
+        applyCover(cached.rows);
+        cloudsFetchedAt = performance.now() - (Date.now() - cached.at);
+      }
+    } catch { /* no cache */ }
     const loadClouds = () => {
       if (cloudsLoading) return;
       cloudsLoading = true;
@@ -1602,29 +1708,15 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
         .then((r) => r.json())
         .then((rows: { current?: { cloud_cover_low?: number; cloud_cover_mid?: number; cloud_cover_high?: number } }[]) => {
           if (!Array.isArray(rows)) throw new Error('unexpected reply');
-          rows.forEach((row, k) => {
+          const vals = rows.map((row) => {
             const c = row.current || {};
-            coverRaw[k * 3] = (c.cloud_cover_low ?? 0) / 100;
-            coverRaw[k * 3 + 1] = (c.cloud_cover_mid ?? 0) / 100;
-            coverRaw[k * 3 + 2] = (c.cloud_cover_high ?? 0) / 100;
+            return [(c.cloud_cover_low ?? 0) / 100, (c.cloud_cover_mid ?? 0) / 100, (c.cloud_cover_high ?? 0) / 100];
           });
-          // Catmull-Rom upsampling (wraps around in longitude)
-          const cr = (p0: number, p1: number, p2: number, p3: number, t: number) =>
-            0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
-          const raw = (i: number, j: number, c: number) => coverRaw[(Math.min(Math.max(j, 0), 16) * 36 + ((i % 36) + 36) % 36) * 3 + c];
-          for (let y = 0; y < CH; y++) for (let x = 0; x < CW; x++) {
-            const fx = (x + 0.5) / 4 - 0.5, fy = (y + 0.5) / 4 - 0.5;
-            const ix = Math.floor(fx), iy = Math.floor(fy), tx = fx - ix, ty = fy - iy;
-            for (let c = 0; c < 3; c++) {
-              const rowsI = [-1, 0, 1, 2].map((dj) => cr(raw(ix - 1, iy + dj, c), raw(ix, iy + dj, c), raw(ix + 1, iy + dj, c), raw(ix + 2, iy + dj, c), tx));
-              const v = cr(rowsI[0], rowsI[1], rowsI[2], rowsI[3], ty);
-              coverData[(y * CW + x) * 4 + c] = Math.round(Math.min(Math.max(v, 0), 1) * 255);
-            }
-            coverData[(y * CW + x) * 4 + 3] = 255;
-          }
-          coverTex.needsUpdate = true;
-          cloudsLoaded = true;
+          try { localStorage.setItem(CLOUD_CACHE, JSON.stringify({ at: Date.now(), rows: vals })); } catch { /* full */ }
+          applyCover(vals);
           cloudsFetchedAt = performance.now();
+          return;
+
         })
         .catch((e) => console.warn('Cloud data unavailable:', e))
         .finally(() => { cloudsLoading = false; });
@@ -1703,7 +1795,9 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       }
       if (hits.length) {
         const zs = hits.map((h) => zSample[h]).sort((x, y) => x - y);
-        zWanted = Math.min(Math.max(zs[Math.floor((zs.length - 1) * 0.95)] + 0.3, 0), 21);
+        // only follow real changes: tiny wobbles at a level boundary made tiles swap back and forth
+        const zRaw = Math.min(Math.max(zs[Math.floor((zs.length - 1) * 0.95)] + 0.3, 0), 21);
+        if (Math.abs(zRaw - zWanted) > 0.45) zWanted = zRaw;
 
         // Each tile window centres on the part of the screen that wants (at least) its detail
         const centreCache = new Map<number, [number, number]>();
@@ -1760,7 +1854,13 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
         }
         const wantDetail = reliefFade > 0.001 && zWanted >= 6 && mn > 0;
         if (wantDetail) {
-          const muv = [mu / mn, mvv / mn];
+          let muv = [mu / mn, mvv / mn];
+          if (globeSettled()) {
+            // globe: centre on the ground between the camera and where it looks (from the camera itself,
+            // not from what is drawn, which moved the mesh, which changed what is drawn, and so on)
+            const m = camera.position.clone().normalize().add(controls.base.clone().normalize()).normalize();
+            muv = [Math.atan2(m.x, m.z) / (2 * Math.PI) + 0.5, Math.asin(Math.min(Math.max(m.y, -1), 1)) / Math.PI + 0.5];
+          }
           // wide enough to reach the horizon of a tilted view; the stretched grid keeps the middle dense
           const spanU = Math.min(1, 120 / 2 ** (zWanted - 1));
           const latC = (latSum / mn - 0.5) * Math.PI;
@@ -1882,7 +1982,9 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       // Atmosphere: fades in once the globe is complete, out before it changes
       const shapeDone = (revTarget && progress.rev > 0.995 && weights[revTarget] > 0.995) || (mode === 'TORUS' && progress.torus > 0.995);
       const atmoTarget = s.showAtmosphere && shapeDone ? 1 : 0;
-      atmoFade = atmoTarget > atmoFade ? Math.min(1, atmoFade + dt * 2.5) : Math.max(0, atmoFade - dt * 6);
+      // (when already at the target, stay there: the old version dipped every few frames, which flickered)
+      if (atmoTarget > atmoFade) atmoFade = Math.min(atmoTarget, atmoFade + dt * 2.5);
+      else if (atmoTarget < atmoFade) atmoFade = Math.max(atmoTarget, atmoFade - dt * 6);
 
       const fadeTo = (v: number, target: number, speed: number) => v + Math.sign(target - v) * Math.min(Math.abs(target - v), dt * speed);
       dayNightFade = fadeTo(dayNightFade, s.showDayNight ? 1 : 0, 2.5);
@@ -1983,11 +2085,12 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       // Clouds: globe only, refreshed every 30 minutes
       {
         const globeDone = mode === 'SPHERE' && progress.rev > 0.99 && weights.sphere > 0.99;
-        if (s.showClouds && (!cloudsLoaded || performance.now() - cloudsFetchedAt > 30 * 60 * 1000)) loadClouds();
+        if (s.showClouds && (!cloudsLoaded || performance.now() - cloudsFetchedAt > CLOUD_REFRESH)) loadClouds();
         const target = globeDone && s.showClouds && cloudsLoaded ? 1 : 0;
         const co = cloudMaterial.uniforms.uOpacity;
         co.value += (target - co.value) * Math.min(dt * 2, 1);
         clouds.visible = co.value > 0.01;
+        material.uniforms.uCloudShadow.value = co.value * (s.showDayNight ? 1 : 0.6);
         if (clouds.visible) {
           cloudMaterial.uniforms.uSun.value.copy(sunDirection);
           cloudMaterial.uniforms.uDayNight.value = dayNightFade;
@@ -2160,7 +2263,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       renderer.render(scene, camera);
       if (!manual) rafId = requestAnimationFrame((t) => animate(t));
     };
-    if (import.meta.env.DEV) Object.assign((window as any).__lab, { frame: (t: number) => animate(t, true), renderer, aurora, auroraMaterial, clouds, ice, halo });
+    if (import.meta.env.DEV) Object.assign((window as any).__lab, { frame: (t: number) => animate(t, true), renderer, aurora, auroraMaterial, clouds, ice, halo, debug: () => ({ atmoFade, skyCover, stars: starMaterial.uniforms.uOpacity.value, atmoI: atmoMaterial.uniforms.uIntensity.value, daySky: daySkyMaterial.uniforms.uAmount.value, dayV: daySkyMaterial.uniforms.uDay.value, fog: material.uniforms.uFogAmount.value, sun: (sun.material as THREE.SpriteMaterial).opacity, camAlt: camera.position.length() - SPHERE_RADIUS }) });
     rafId = requestAnimationFrame((t) => animate(t));
     setSceneId((n) => n + 1);
 

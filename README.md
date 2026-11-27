@@ -42,7 +42,7 @@ This project was basically entirely programmed by AI.
 - **Terrain** - Relief (3D heights with a fine mesh close up, hillshading; exaggeration when zoomed out, true heights close up) and colour-by-height, from real elevation data
 - **Water effect** - Moving ripples, sky reflections and sun glitter on seas and lakes
 - **Day/Night with city lights** - Real-time terminator with warm twilight, and NASA Black Marble city lights
-- **Clouds** - Volumetric clouds from current weather (Open-Meteo cloud cover, refreshed every 30 minutes)
+- **Clouds** - Volumetric low, mid and high clouds from current weather (Open-Meteo cloud cover, refreshed every 3 hours), with cloud shadows on the ground
 - **Auroras** - Around both magnetic poles on the night side, sized and brightened by live NOAA activity, strongest near the equinoxes
 - **Disc world ice** - Icicles hanging off the rim of the disc
 - **Atmosphere on every 3D shape**
