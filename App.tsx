@@ -1,434 +1,392 @@
-
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useEffect } from 'react';
 import MapCanvas from './components/MapCanvas';
-import { MapSettings, ViewMode, MapLayer, OverlayLayer } from './types';
+import { BASE_MAPS, BASE_ORDER } from './components/sources';
+import { MapSettings, ViewMode, MapLayer, OverlayLayer, Shading } from './types';
 import {
-  Info,
   ChevronRight,
   ChevronLeft,
   ChevronDown,
-  ChevronUp,
-  Rotate3d,
   Layers,
-  Activity,
   Globe,
   Map as MapIcon,
-  Grid as GridIcon,
-  Compass,
-  Zap,
   Box,
-  Triangle,
-  Bike,
-  Navigation,
-  Heart,
-  Mountain,
-  Moon,
-  Cloud,
-  Wind,
-  Cylinder as CylinderIcon,
-  Pyramid,
-  Disc as DiscIcon,
-  Earth,
   Footprints,
+  Bike,
+  Mountain,
   Train,
-  Star,
+  Tag,
+  Ban,
+  SlidersHorizontal,
   Sun,
   RotateCcw,
-  Calendar,
-  Clock
+  Github,
+  Mountain as MountainIcon,
+  Route,
+  Flag,
+  Anchor,
+  Snowflake,
 } from 'lucide-react';
 
-const App: React.FC = () => {
-  // Get current time/date for defaults
-  const now = new Date();
-  const currentHour = now.getUTCHours() + now.getUTCMinutes() / 60;
-  const currentDayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
+const STORAGE_KEY = 'projection-lab-settings-v1';
+const UI_KEY = 'projection-lab-ui-v1';
 
-  const [settings, setSettings] = useState<MapSettings>({
+const nowTime = () => {
+  const now = new Date();
+  return {
+    timeOfDay: now.getUTCHours() + now.getUTCMinutes() / 60,
+    dayOfYear: Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000),
+  };
+};
+
+const loadJson = <T,>(key: string): Partial<T> => {
+  try { return JSON.parse(localStorage.getItem(key) || '{}'); } catch { return {}; }
+};
+const saveJson = (key: string, value: unknown) => {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* private mode */ }
+};
+
+// Maps that were replaced: Humanitarian (server down), Carto (now needs an API key)
+const migrate = (saved: Partial<MapSettings>): Partial<MapSettings> => {
+  const out = { ...saved };
+  const renamed: Record<string, MapLayer> = { HOT: 'ESRI_TOPO', CARTODARK: 'DARK', CARTOVOYAGER: 'STANDARD' };
+  if (out.mapLayer && renamed[out.mapLayer as string]) out.mapLayer = renamed[out.mapLayer as string];
+  if (out.mapLayer && !(out.mapLayer in BASE_MAPS)) delete out.mapLayer;
+  const old = saved as Record<string, unknown>;
+  if (!out.shading) out.shading = old.showShadows ? 'SHADOWS' : 'HILLSHADE';
+  return out;
+};
+
+const MODES_3D: ViewMode[] = ['SPHERE', 'TORUS', 'CYLINDER', 'CONE', 'DISC'];
+
+/* ---------- small shape icons drawn to match the morphs ---------- */
+const ShapeIcon: React.FC<{ shape: ViewMode }> = ({ shape }) => {
+  const common = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
+  return (
+    <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden>
+      {shape === 'SPHERE' && (<g {...common}><circle cx="16" cy="16" r="11" /><ellipse cx="16" cy="16" rx="4.5" ry="11" /><path d="M5 16h22M7 10.5h18M7 21.5h18" opacity=".6" /></g>)}
+      {shape === 'CYLINDER' && (<g {...common}><ellipse cx="16" cy="7.5" rx="9" ry="3" /><path d="M7 7.5v17M25 7.5v17" /><path d="M7 24.5a9 3 0 0 0 18 0" /><path d="M7 16a9 3 0 0 0 18 0" opacity=".5" /></g>)}
+      {shape === 'CONE' && (<g {...common}><path d="M16 4 6.5 24.5M16 4l9.5 20.5" /><ellipse cx="16" cy="24.5" rx="9.5" ry="3" /><path d="M10.6 15.5a5.4 1.8 0 0 0 10.8 0" opacity=".5" /></g>)}
+      {shape === 'DISC' && (<g {...common}><ellipse cx="16" cy="17" rx="12" ry="6" /><ellipse cx="16" cy="17" rx="6.5" ry="3.2" opacity=".55" /><circle cx="16" cy="17" r="1" fill="currentColor" /></g>)}
+      {shape === 'TORUS' && (<g {...common}><ellipse cx="16" cy="16" rx="12" ry="7" /><path d="M10 15.5c3.5 3 8.5 3 12 0" /><path d="M11.5 17c3 -2 6 -2 9 0" /></g>)}
+    </svg>
+  );
+};
+
+/* ---------- small outline drawings of each flat projection ---------- */
+const ProjectionIcon: React.FC<{ id: ViewMode }> = ({ id }) => {
+  const p = { fill: 'none', stroke: 'currentColor', strokeWidth: 1.4 };
+  return (
+    <svg viewBox="0 0 36 22" width="34" height="21" aria-hidden className="shrink-0">
+      {id === 'STANDARD' && <rect x="2" y="3" width="32" height="16" rx="1" {...p} />}
+      {id === 'GALL_PETERS' && <rect x="2" y="5" width="32" height="12" rx="1" {...p} />}
+      {id === 'MERCATOR' && <><rect x="5" y="1" width="26" height="20" rx="1" {...p} /><path d="M5 11h26" {...p} opacity=".4" /></>}
+      {id === 'ROBINSON' && <path d="M5 3h26c2.5 4 3.5 6 3.5 8s-1 4-3.5 8H5c-2.5-4-3.5-6-3.5-8S2.5 7 5 3Z" {...p} />}
+      {id === 'SINUSOIDAL' && <path d="M18 2C9 6 2 9 2 11s7 5 16 9c9-4 16-7 16-9s-7-5-16-9Z" {...p} />}
+      {id === 'INFINITE' && <><rect x="8" y="1" width="20" height="20" rx="1" {...p} /><path d="M8 7c4 3 16 3 20 0M8 15c4-3 16-3 20 0" {...p} opacity=".5" /></>}
+    </svg>
+  );
+};
+
+/* ---------- building blocks ---------- */
+const Section: React.FC<{ title: string; icon: React.ReactNode; open: boolean; onToggle: () => void; hint?: string; children: React.ReactNode }> = ({ title, icon, open, onToggle, hint, children }) => (
+  <section className="border-b border-white/[0.06] last:border-b-0">
+    <button onClick={onToggle} className="w-full flex items-center gap-2.5 py-3 text-left group">
+      <span className="text-zinc-500 group-hover:text-zinc-300 transition-colors">{icon}</span>
+      <span className="text-[13px] font-semibold text-zinc-200">{title}</span>
+      {hint && !open && <span className="text-[11px] text-zinc-500 truncate">{hint}</span>}
+      <ChevronDown size={15} className={`ml-auto text-zinc-500 transition-transform duration-300 ${open ? 'rotate-180' : ''}`} />
+    </button>
+    <div className={`grid transition-[grid-template-rows,opacity] duration-300 ease-out ${open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'}`}>
+      <div className="overflow-hidden"><div className="pb-4">{children}</div></div>
+    </div>
+  </section>
+);
+
+const Switch: React.FC<{ label: string; on: boolean; onChange: () => void; note?: string; disabled?: boolean; why?: string }> = ({ label, on, onChange, note, disabled, why }) => (
+  <button onClick={onChange} disabled={disabled} title={disabled ? why : undefined} className={`w-full flex items-center justify-between py-1.5 group transition-opacity ${disabled ? 'opacity-35 cursor-not-allowed' : ''}`} role="switch" aria-checked={on}>
+    <span className="text-[13px] text-zinc-300 group-hover:text-white transition-colors">
+      {label}{note && <span className="ml-1.5 text-[11px] text-zinc-500">{note}</span>}
+    </span>
+    <span className={`relative w-9 h-5 rounded-full transition-colors duration-300 ${on ? 'bg-sky-500' : 'bg-zinc-700'}`}>
+      <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform duration-300 ${on ? 'translate-x-4' : ''}`} />
+    </span>
+  </button>
+);
+
+const Slider: React.FC<{ label: string; value: number; min: number; max: number; step: number; display: string; onChange: (v: number) => void }> = ({ label, value, min, max, step, display, onChange }) => (
+  <label className="block py-1.5">
+    <div className="flex items-center justify-between mb-1.5">
+      <span className="text-[13px] text-zinc-300">{label}</span>
+      <span className="text-xs font-mono text-amber-300 tabular-nums">{display}</span>
+    </div>
+    <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} className="w-full accent-amber-400 cursor-pointer" />
+  </label>
+);
+
+/* ---------- app ---------- */
+const App: React.FC = () => {
+  const [settings, setSettings] = useState<MapSettings>(() => ({
     zoom: 1.0,
     rotation: { x: 0, y: 0 },
     showGrid: true,
     showAtmosphere: true,
     showStars: true,
     showDayNight: true,
+    showWater: false,
+    showRelief: false,
+    showHeightColors: false,
+    shading: 'HILLSHADE',
+    showClouds: false,
+    showAurora: false,
+    reliefScale: 15,
     autoRotate: false,
     viewMode: 'SPHERE',
     mapLayer: 'BLUE_MARBLE',
     overlayLayer: 'NONE',
-    timeOfDay: currentHour,
-    dayOfYear: currentDayOfYear
-  });
+    ...migrate(loadJson<MapSettings>(STORAGE_KEY)),
+    ...nowTime(), // time always starts at "now"
+  }));
 
-  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const [isMapEngineOpen, setIsMapEngineOpen] = useState(true);
-  const [isOverlayOpen, setIsOverlayOpen] = useState(false);
-  const [is2DOpen, setIs2DOpen] = useState(true);
-  const [is3DOpen, setIs3DOpen] = useState(true);
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [isTimeDateOpen, setIsTimeDateOpen] = useState(false);
+  const [ui, setUi] = useState(() => ({
+    sidebar: typeof window === 'undefined' || window.innerWidth >= 640,
+    shape: true, flat: true, base: true, overlay: false, terrain: false, display: false, sun: false,
+    ...loadJson<Record<string, boolean>>(UI_KEY),
+  }));
+  const toggleUi = (k: keyof typeof ui) => setUi((u) => ({ ...u, [k]: !u[k] }));
+
   const [resetOrbitTrigger, setResetOrbitTrigger] = useState(0);
-  const last2DMode = useRef<ViewMode>('STANDARD');
+  const last2DMode = useRef<ViewMode>(MODES_3D.includes(settings.viewMode) ? 'STANDARD' : settings.viewMode);
+
+  useEffect(() => {
+    const { timeOfDay, dayOfYear, ...rest } = settings;
+    saveJson(STORAGE_KEY, rest);
+  }, [settings]);
+  useEffect(() => { const { sidebar, ...rest } = ui; saveJson(UI_KEY, rest); }, [ui]);
+
+  const set = <K extends keyof MapSettings>(key: K, value: MapSettings[K]) => setSettings((s) => ({ ...s, [key]: value }));
+  const flip = (key: 'showGrid' | 'showAtmosphere' | 'showStars' | 'showDayNight' | 'autoRotate' | 'showWater' | 'showRelief' | 'showHeightColors' | 'showClouds' | 'showAurora') => setSettings((s) => ({ ...s, [key]: !s[key] }));
 
   const setMode = useCallback((target: ViewMode) => {
-    console.log('✓ setMode called with:', target);
-    const is3D = ['SPHERE', 'TORUS', 'CYLINDER', 'CONE', 'DISC'].includes(target);
-    if (!is3D) last2DMode.current = target;
-    setSettings(s => {
-      console.log('✓ Settings updated to viewMode:', target);
-      return { ...s, viewMode: target };
-    });
+    if (!MODES_3D.includes(target)) last2DMode.current = target;
+    setSettings((s) => ({ ...s, viewMode: target }));
   }, []);
 
-  const setLayer = (layer: MapLayer) => {
-    console.log('✓ setLayer called with:', layer);
-    setSettings(s => {
-      console.log('✓ Settings updated to mapLayer:', layer);
-      return { ...s, mapLayer: layer };
-    });
-  };
+  // Clicking the active 3D shape flattens it back to the last flat map
+  const pick3D = (target: ViewMode) => setMode(settings.viewMode === target ? last2DMode.current : target);
 
-  const setOverlay = (overlay: OverlayLayer) => {
-    console.log('✓ setOverlay called with:', overlay);
-    setSettings(s => {
-      console.log('✓ Settings updated to overlayLayer:', overlay);
-      return { ...s, overlayLayer: overlay };
-    });
-  };
+  const formatTime = (h: number) => `${String(Math.floor(h)).padStart(2, '0')}:${String(Math.floor((h % 1) * 60)).padStart(2, '0')} UTC`;
+  const formatDay = (d: number) => new Date(new Date().getFullYear(), 0, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 
-  const toggleGrid = () => setSettings(s => ({ ...s, showGrid: !s.showGrid }));
-  const toggleAtmosphere = () => setSettings(s => ({ ...s, showAtmosphere: !s.showAtmosphere }));
-  const toggleAutoRotate = () => setSettings(s => ({ ...s, autoRotate: !s.autoRotate }));
-  const toggleStars = () => setSettings(s => ({ ...s, showStars: !s.showStars }));
-  const toggleDayNight = () => setSettings(s => ({ ...s, showDayNight: !s.showDayNight }));
-  const setTimeOfDay = (time: number) => setSettings(s => ({ ...s, timeOfDay: time }));
-  const setDayOfYear = (day: number) => setSettings(s => ({ ...s, dayOfYear: day }));
-  const resetOrbit = () => setResetOrbitTrigger(t => t + 1);
-  const resetTimeToCurrent = () => {
-    const now = new Date();
-    const hour = now.getUTCHours() + now.getUTCMinutes() / 60;
-    const dayOfYear = Math.floor((now.getTime() - new Date(now.getFullYear(), 0, 0).getTime()) / 86400000);
-    setSettings(s => ({ ...s, timeOfDay: hour, dayOfYear }));
-  };
-
-  // Format time for display
-  const formatTime = (hours: number) => {
-    const h = Math.floor(hours);
-    const m = Math.floor((hours - h) * 60);
-    return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')} UTC`;
-  };
-
-  // Convert day of year to date string
-  const dayOfYearToDate = (day: number) => {
-    const date = new Date(new Date().getFullYear(), 0, day);
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  };
-
-  const handle3DTransition = (target3D: ViewMode) => {
-    const currentMode = settings.viewMode;
-    if (currentMode === target3D) {
-      setMode(last2DMode.current);
-    } else {
-      setMode(target3D);
-    }
-  };
-
-  const isTorus = settings.viewMode === 'TORUS';
-  const isSphere = settings.viewMode === 'SPHERE';
-  const isCylinder = settings.viewMode === 'CYLINDER';
-  const isCone = settings.viewMode === 'CONE';
-  const isDisc = settings.viewMode === 'DISC';
-  const isDimensional = isTorus || isSphere || isCylinder || isCone || isDisc;
-
-  const projections2D: { id: ViewMode; name: string; icon: any }[] = [
-    { id: 'STANDARD', name: 'Standard (Plate Carrée)', icon: GridIcon },
-    { id: 'GALL_PETERS', name: 'Gall-Peters (Equal Area)', icon: MapIcon },
-    { id: 'MERCATOR', name: 'Mercator (Navigational)', icon: Compass },
-    { id: 'ROBINSON', name: 'Robinson (Pseudocylindrical)', icon: Earth },
-    { id: 'SINUSOIDAL', name: 'Sinusoidal (Equal Area)', icon: Triangle },
-    { id: 'INFINITE', name: 'Infinite (Transverse)', icon: Zap },
+  const shapes: { id: ViewMode; name: string }[] = [
+    { id: 'SPHERE', name: 'Globe' },
+    { id: 'CYLINDER', name: 'Cylinder' },
+    { id: 'CONE', name: 'Cone' },
+    { id: 'DISC', name: 'Disc' },
+    { id: 'TORUS', name: 'Torus' },
   ];
 
-  const mapLayers: { id: MapLayer; name: string; icon: any; color: string }[] = [
-    { id: 'BLUE_MARBLE', name: 'NASA Blue Marble', icon: Earth, color: 'text-cyan-400' },
-    { id: 'NASA_VIIRS', name: 'NASA VIIRS', icon: Globe, color: 'text-purple-400' },
-    { id: 'OPENTOPOMAP', name: 'OpenTopoMap', icon: Mountain, color: 'text-amber-400' },
-    { id: 'HOT', name: 'Humanitarian', icon: Heart, color: 'text-rose-400' },
-    { id: 'STANDARD', name: 'OSM Standard', icon: Navigation, color: 'text-blue-400' },
-    { id: 'CARTODARK', name: 'Carto Dark', icon: Moon, color: 'text-indigo-400' },
+  const projections: { id: ViewMode; name: string; note: string }[] = [
+    { id: 'STANDARD', name: 'Plate Carrée', note: 'Equirectangular, the simple grid' },
+    { id: 'GALL_PETERS', name: 'Gall–Peters', note: 'Equal area, stretched shapes' },
+    { id: 'MERCATOR', name: 'Mercator', note: 'True angles, for navigation' },
+    { id: 'ROBINSON', name: 'Robinson', note: 'A balanced compromise' },
+    { id: 'SINUSOIDAL', name: 'Sinusoidal', note: 'Equal area, true parallels' },
+    { id: 'INFINITE', name: 'Transverse', note: 'Rotated 90°, repeats endlessly' },
   ];
 
-  const overlayLayers: { id: OverlayLayer; name: string; icon: any; color: string }[] = [
-    { id: 'NONE', name: 'No Overlay', icon: Layers, color: 'text-zinc-400' },
-    { id: 'HIKING_TRAILS', name: 'Hiking Trails', icon: Footprints, color: 'text-green-400' },
-    { id: 'CYCLING_ROUTES', name: 'Cycling Routes', icon: Bike, color: 'text-orange-400' },
-    { id: 'MTB_TRAILS', name: 'MTB Trails', icon: Mountain, color: 'text-amber-400' },
-    { id: 'OPEN_RAILWAY_MAP', name: 'Railways', icon: Train, color: 'text-purple-400' },
-    { id: 'PLACE_LABELS', name: 'Place Labels', icon: MapIcon, color: 'text-cyan-400' },
+  const baseMaps = BASE_ORDER
+    .map((id) => ({ id, name: BASE_MAPS[id].name, thumb: BASE_MAPS[id].thumb }));
+
+  const overlays: { id: OverlayLayer; name: string; icon: React.ElementType }[] = [
+    { id: 'NONE', name: 'None', icon: Ban },
+    { id: 'PLACE_LABELS', name: 'Place names', icon: Tag },
+    { id: 'ROADS', name: 'Roads', icon: Route },
+    { id: 'BORDERS', name: 'Coastlines', icon: Flag },
+    { id: 'HIKING_TRAILS', name: 'Hiking', icon: Footprints },
+    { id: 'CYCLING_ROUTES', name: 'Cycling', icon: Bike },
+    { id: 'MTB_TRAILS', name: 'Mountain bike', icon: Mountain },
+    { id: 'OPEN_RAILWAY_MAP', name: 'Railways', icon: Train },
+    { id: 'SEAMARKS', name: 'Sea marks', icon: Anchor },
+    { id: 'PISTES', name: 'Ski pistes', icon: Snowflake },
   ];
+
+  const is3D = MODES_3D.includes(settings.viewMode);
+  const isGlobe = settings.viewMode === 'SPHERE';
+  const sunMatters = settings.showDayNight || settings.shading === 'SHADOWS' || settings.showAurora;
+  const SIDEBAR_W = 340;
+  const currentName = is3D
+    ? shapes.find((s) => s.id === settings.viewMode)?.name
+    : projections.find((p) => p.id === settings.viewMode)?.name;
 
   return (
-    <div className="flex h-screen w-screen bg-zinc-950 font-sans text-zinc-100 overflow-hidden">
+    <div className="flex h-screen w-screen bg-[#01020a] font-sans text-zinc-100 overflow-hidden antialiased">
       <div className="relative flex-1 h-full">
-        <MapCanvas settings={settings} sidebarOffset={isSidebarOpen ? 380 : 0} resetOrbitTrigger={resetOrbitTrigger} />
-        {!isSidebarOpen && (
-          <button onClick={() => setIsSidebarOpen(true)} className="absolute top-6 right-6 z-50 p-3 rounded-full bg-zinc-900/90 border border-zinc-700 hover:bg-zinc-800 transition-colors shadow-xl">
-            <ChevronLeft size={20} />
+        <MapCanvas settings={settings} sidebarOffset={ui.sidebar ? SIDEBAR_W : 0} resetOrbitTrigger={resetOrbitTrigger} />
+        {!ui.sidebar && (
+          <button
+            onClick={() => toggleUi('sidebar')}
+            className="absolute top-4 right-4 z-50 flex items-center gap-2 pl-3 pr-4 py-2 rounded-full bg-zinc-900/75 backdrop-blur-xl border border-white/10 hover:bg-zinc-800/90 transition-colors shadow-xl text-[13px] text-zinc-200"
+          >
+            <ChevronLeft size={16} /> {currentName}
           </button>
         )}
       </div>
 
-      <aside className={`fixed top-0 right-0 h-full bg-zinc-950/95 backdrop-blur-2xl border-l border-white/10 transition-transform duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] shadow-2xl z-40 ${isSidebarOpen ? 'translate-x-0' : 'translate-x-full'} w-full sm:w-[380px]`}>
-        <div className="h-full flex flex-col p-10 overflow-y-auto">
-          <div className="flex items-center justify-between mb-12">
-            <div className="flex items-center gap-4">
-              <div className={`p-3 rounded-2xl border transition-all duration-500 ${isDimensional ? 'bg-emerald-600/20 border-emerald-500/30' : 'bg-blue-600/20 border-blue-500/30'}`}>
-                <Activity className={isDimensional ? 'text-emerald-400' : 'text-blue-400'} size={20} />
-              </div>
-              <div>
-                <h1 className="text-[11px] font-black uppercase tracking-[0.4em] text-white">Projection Lab v43</h1>
-                <p className="text-[9px] text-zinc-500 font-mono text-nowrap uppercase">Map Projection Playground</p>
-              </div>
+      <aside
+        className={`fixed top-0 right-0 h-full z-40 w-full sm:w-[340px] bg-zinc-950/80 backdrop-blur-2xl border-l border-white/[0.07] shadow-[-20px_0_60px_rgba(0,0,0,0.5)] transition-transform duration-500 ease-[cubic-bezier(0.23,1,0.32,1)] ${ui.sidebar ? 'translate-x-0' : 'translate-x-full'}`}
+      >
+        <div className="h-full flex flex-col">
+          {/* header */}
+          <header className="flex items-center gap-3 px-5 pt-5 pb-3">
+            <div className="w-9 h-9 rounded-full shrink-0 shadow-[0_0_18px_rgba(56,189,248,0.35)]" style={{ background: 'radial-gradient(circle at 35% 30%, #7dd3fc, #0369a1 55%, #082f49)' }} />
+            <div className="min-w-0">
+              <h1 className="text-[15px] font-semibold tracking-tight text-white leading-tight">Projection Lab</h1>
+              <p className="text-xs text-zinc-500 leading-tight">How maps bend the world</p>
             </div>
-            <button onClick={() => setIsSidebarOpen(false)} className="p-2 hover:bg-white/5 rounded-full transition-colors">
+            <button onClick={() => toggleUi('sidebar')} className="ml-auto p-2 -mr-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/5 transition-colors" aria-label="Hide panel">
               <ChevronRight size={18} />
             </button>
+          </header>
+
+          <div className="flex-1 overflow-y-auto px-5 pb-4 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.12)_transparent]">
+            <Section title="3D shape" icon={<Box size={16} />} open={ui.shape} onToggle={() => toggleUi('shape')} hint={is3D ? currentName : 'Flat'}>
+              <div className="grid grid-cols-5 gap-1.5">
+                {shapes.map((s) => {
+                  const active = settings.viewMode === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      onClick={() => pick3D(s.id)}
+                      title={active ? 'Click again to flatten' : s.name}
+                      className={`flex flex-col items-center gap-1 pt-2 pb-1.5 rounded-lg border transition-all duration-200 ${active ? 'bg-sky-500/15 border-sky-400/60 text-sky-200 shadow-[0_0_14px_rgba(56,189,248,0.18)]' : 'bg-white/[0.03] border-white/[0.06] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.07]'}`}
+                    >
+                      <ShapeIcon shape={s.id} />
+                      <span className="text-[11px]">{s.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              {is3D && (
+                <button onClick={() => setMode(last2DMode.current)} className="mt-2 text-xs text-zinc-500 hover:text-zinc-300 transition-colors">
+                  Flatten to {projections.find((p) => p.id === last2DMode.current)?.name}
+                </button>
+              )}
+            </Section>
+
+            <Section title="Flat map" icon={<MapIcon size={16} />} open={ui.flat} onToggle={() => toggleUi('flat')} hint={!is3D ? currentName : undefined}>
+              <div className="space-y-1">
+                {projections.map((p) => {
+                  const active = settings.viewMode === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => setMode(p.id)}
+                      className={`w-full flex items-center gap-3 px-2.5 py-2 rounded-lg text-left transition-colors duration-200 ${active ? 'bg-white/[0.09] text-white' : 'text-zinc-400 hover:bg-white/[0.04] hover:text-zinc-100'}`}
+                    >
+                      <span className={active ? 'text-sky-300' : 'text-zinc-500'}><ProjectionIcon id={p.id} /></span>
+                      <span className="min-w-0">
+                        <span className="block text-[13px] font-medium leading-tight">{p.name}</span>
+                        <span className="block text-[11px] text-zinc-500 leading-tight mt-0.5">{p.note}</span>
+                      </span>
+                      {active && <span className="ml-auto w-1.5 h-1.5 rounded-full bg-sky-400 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            <Section title="Base map" icon={<Globe size={16} />} open={ui.base} onToggle={() => toggleUi('base')} hint={baseMaps.find((b) => b.id === settings.mapLayer)?.name}>
+              <div className="grid grid-cols-3 gap-2">
+                {baseMaps.map((b) => {
+                  const active = settings.mapLayer === b.id;
+                  return (
+                    <button key={b.id} onClick={() => set('mapLayer', b.id)} className="group text-left">
+                      <span className={`block aspect-[4/3] rounded-lg overflow-hidden border-2 transition-all duration-200 ${active ? 'border-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.3)]' : 'border-transparent opacity-70 group-hover:opacity-100'}`}>
+                        <img src={b.thumb} alt="" loading="lazy" crossOrigin="anonymous" className="w-full h-full object-cover bg-zinc-800" style={{ objectPosition: '50% 38%' }} />
+                      </span>
+                      <span className={`block mt-1 text-[11px] truncate ${active ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-200'}`}>{b.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            <Section title="Overlay" icon={<Layers size={16} />} open={ui.overlay} onToggle={() => toggleUi('overlay')} hint={settings.overlayLayer !== 'NONE' ? overlays.find((o) => o.id === settings.overlayLayer)?.name : undefined}>
+              <div className="flex flex-wrap gap-1.5">
+                {overlays.map((o) => {
+                  const active = settings.overlayLayer === o.id;
+                  return (
+                    <button
+                      key={o.id}
+                      onClick={() => set('overlayLayer', o.id)}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full border text-xs transition-colors duration-200 ${active ? 'bg-sky-500/15 border-sky-400/60 text-sky-100' : 'border-white/[0.08] text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]'}`}
+                    >
+                      <o.icon size={13} /> {o.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+
+            <Section title="Terrain" icon={<MountainIcon size={16} />} open={ui.terrain} onToggle={() => toggleUi('terrain')} hint={settings.showRelief || settings.showHeightColors || settings.shading !== 'NONE' ? 'On' : undefined}>
+              <Switch label="3D heights" on={settings.showRelief} onChange={() => flip('showRelief')} />
+              <div className={`transition-opacity duration-300 ${settings.showRelief ? '' : 'opacity-35 pointer-events-none'}`}>
+                <Slider label="Exaggeration (zoomed out)" value={settings.reliefScale} min={1} max={60} step={1} display={`${settings.reliefScale}×`} onChange={(v) => set('reliefScale', v)} />
+              </div>
+              <div className="py-1.5">
+                <div className="text-[13px] text-zinc-300 mb-1.5">Shading</div>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-white/[0.04] border border-white/[0.06]">
+                  {([['NONE', 'None'], ['HILLSHADE', 'Hillshade'], ['SHADOWS', 'Sun shadows']] as [Shading, string][]).map(([id, name]) => (
+                    <button key={id} onClick={() => set('shading', id)} className={`py-1.5 rounded-md text-xs transition-colors ${settings.shading === id ? 'bg-sky-500/25 text-sky-100' : 'text-zinc-400 hover:text-zinc-100'}`}>{name}</button>
+                  ))}
+                </div>
+                {settings.shading === 'SHADOWS' && <p className="mt-1.5 text-[11px] text-zinc-500">Shadows cast by the sun at the time and date set below.</p>}
+              </div>
+              <Switch label="Colour by height" on={settings.showHeightColors} onChange={() => flip('showHeightColors')} />
+              {settings.showHeightColors && (
+                <div className="mt-1.5">
+                  <div className="h-2.5 rounded-full" style={{ background: 'linear-gradient(90deg, #0d2152 0%, #296bb3 18%, #5ca3d9 30%, #9ed6ed 36%, #3d853f 38%, #80b35c 46%, #d9cc80 58%, #b8854f 70%, #8c807a 82%, #f7f7fa 100%)' }} />
+                  <div className="flex justify-between text-[10px] text-zinc-500 mt-1 tabular-nums">
+                    <span>−6000 m</span><span>0</span><span>1000</span><span>2000</span><span>5500 m</span>
+                  </div>
+                </div>
+              )}
+            </Section>
+
+            <Section title="Sun and time" icon={<Sun size={16} />} open={ui.sun} onToggle={() => toggleUi('sun')} hint={sunMatters ? formatTime(settings.timeOfDay) : 'Off'}>
+              <Switch label="Day and night" on={settings.showDayNight} onChange={() => flip('showDayNight')} />
+              <div className={`transition-opacity duration-300 ${sunMatters ? '' : 'opacity-35 pointer-events-none'}`}>
+                <Slider label="Time" value={settings.timeOfDay} min={0} max={24} step={0.05} display={formatTime(settings.timeOfDay)} onChange={(v) => set('timeOfDay', v)} />
+                <Slider label="Date" value={settings.dayOfYear} min={1} max={365} step={1} display={formatDay(settings.dayOfYear)} onChange={(v) => set('dayOfYear', v)} />
+                <button onClick={() => setSettings((s) => ({ ...s, ...nowTime() }))} className="mt-1 flex items-center gap-1.5 text-xs text-amber-300/80 hover:text-amber-200 transition-colors">
+                  <RotateCcw size={12} /> Back to now
+                </button>
+              </div>
+            </Section>
+
+            <Section title="Display" icon={<SlidersHorizontal size={16} />} open={ui.display} onToggle={() => toggleUi('display')}>
+              <Switch label="Grid lines" on={settings.showGrid} onChange={() => flip('showGrid')} />
+              <Switch label="Water effect" note="waves and reflections" on={settings.showWater} onChange={() => flip('showWater')} />
+              <Switch label="Atmosphere" note="3D shapes" on={settings.showAtmosphere} onChange={() => flip('showAtmosphere')} disabled={!is3D} why="Only on 3D shapes" />
+              <Switch label="Clouds" note="live weather, globe" on={settings.showClouds} onChange={() => flip('showClouds')} disabled={!isGlobe} why="Only on the globe" />
+              <Switch label="Auroras" note="live activity, globe" on={settings.showAurora} onChange={() => flip('showAurora')} disabled={!isGlobe} why="Only on the globe" />
+              <Switch label="Stars" on={settings.showStars} onChange={() => flip('showStars')} />
+              <Switch label="Spin slowly" on={settings.autoRotate} onChange={() => flip('autoRotate')} disabled={!is3D} why="Only on 3D shapes" />
+              <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">
+                Drag to move · scroll or pinch to zoom · <span className="text-zinc-300">Shift</span>, <span className="text-zinc-300">Ctrl</span> or right-drag to tilt and turn (two fingers up/down on touch) · click the compass to reset.
+              </p>
+            </Section>
           </div>
 
-          <section className="space-y-10 pb-12">
-            <div className="space-y-5">
-              <button
-                onClick={() => setIsMapEngineOpen(!isMapEngineOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Layers size={12} />
-                  Map Engine
-                </div>
-                {isMapEngineOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-              {isMapEngineOpen && (
-                <div className="grid grid-cols-2 gap-2 animate-in fade-in duration-300">
-                  {mapLayers.map(layer => (
-                    <button key={layer.id} onClick={() => setLayer(layer.id)} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 ${settings.mapLayer === layer.id ? 'bg-white text-zinc-950 border-white shadow-lg' : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:bg-zinc-800'}`}>
-                      <layer.icon size={20} className={settings.mapLayer === layer.id ? 'text-zinc-950' : layer.color} />
-                      <span className="text-[8px] font-black uppercase tracking-widest text-center">{layer.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-5">
-              <button
-                onClick={() => setIsOverlayOpen(!isOverlayOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Activity size={12} />
-                  Overlay Layers
-                </div>
-                {isOverlayOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-
-              {isOverlayOpen && (
-                <div className="grid grid-cols-2 gap-2 animate-in fade-in duration-300">
-                  {overlayLayers.map(layer => (
-                    <button key={layer.id} onClick={() => setOverlay(layer.id)}
-                      className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300
-                        ${settings.overlayLayer === layer.id ? 'bg-white text-zinc-950 border-white shadow-lg' : 'bg-zinc-900 text-zinc-400 border-zinc-700 hover:bg-zinc-800'}`}>
-                      <layer.icon size={20} className={settings.overlayLayer === layer.id ? 'text-zinc-950' : layer.color} />
-                      <span className="text-[8px] font-black uppercase tracking-widest text-center">{layer.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-5">
-              <button
-                onClick={() => setIs2DOpen(!is2DOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <MapIcon size={12} />
-                  Cartography (2D)
-                </div>
-                {is2DOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-              {is2DOpen && (
-                <div className="space-y-2.5 animate-in fade-in duration-300">
-                  {projections2D.map((proj) => (
-                    <button key={proj.id} onClick={() => setMode(proj.id)} className={`w-full flex items-center justify-between p-4 rounded-xl border transition-all duration-300 relative group ${settings.viewMode === proj.id ? 'bg-zinc-100 text-zinc-950 border-white shadow-lg' : isTorus && proj.id === 'INFINITE' ? 'bg-blue-900/40 border-blue-500 text-blue-100' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-300 border-zinc-700'}`}>
-                      <div className="flex items-center gap-3">
-                        <proj.icon size={16} className={`transition-colors ${settings.viewMode === proj.id ? 'text-zinc-950' : isTorus && proj.id === 'INFINITE' ? 'text-blue-400' : 'text-zinc-500'}`} />
-                        <span className="text-[10px] uppercase font-bold tracking-widest">{proj.name}</span>
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-5">
-              <button
-                onClick={() => setIs3DOpen(!is3DOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Box size={12} />
-                  Dimensional (3D)
-                </div>
-                {is3DOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-              {is3DOpen && (
-                <div className="grid grid-cols-2 gap-3 animate-in fade-in duration-300">
-                  <button onClick={() => handle3DTransition('SPHERE')} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 ${isSphere ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
-                    <Globe size={20} className={isSphere ? 'animate-pulse' : ''} />
-                    <span className="text-[8px] uppercase font-black tracking-widest">Sphere</span>
-                  </button>
-                  <button onClick={() => handle3DTransition('DISC')} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 ${isDisc ? 'bg-rose-600 text-white border-rose-400' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
-                    <DiscIcon size={20} className={isDisc ? 'animate-pulse' : ''} />
-                    <span className="text-[8px] uppercase font-black tracking-widest text-center">Disc World</span>
-                  </button>
-                  <button onClick={() => handle3DTransition('CONE')} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 ${isCone ? 'bg-orange-600 text-white border-orange-400' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
-                    <Pyramid size={20} className={isCone ? 'animate-pulse' : ''} />
-                    <span className="text-[8px] uppercase font-black tracking-widest text-center">Cone</span>
-                  </button>
-                  <button onClick={() => handle3DTransition('CYLINDER')} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 ${isCylinder ? 'bg-indigo-600 text-white border-indigo-400' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
-                    <CylinderIcon size={20} className={isCylinder ? 'animate-pulse' : ''} />
-                    <span className="text-[8px] uppercase font-black tracking-widest text-center">Cylinder</span>
-                  </button>
-                  <button onClick={() => handle3DTransition('TORUS')} className={`flex flex-col items-center gap-3 p-4 rounded-xl border transition-all duration-300 col-span-2 ${isTorus ? 'bg-blue-600 text-white border-blue-400' : 'bg-zinc-900 hover:bg-zinc-800 text-zinc-400 border-zinc-700'}`}>
-                    <Rotate3d size={20} className={isTorus ? 'animate-pulse' : ''} />
-                    <span className="text-[8px] uppercase font-black tracking-widest text-center">Torus</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-4">
-              <button
-                onClick={() => setIsSettingsOpen(!isSettingsOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Wind size={12} />
-                  Settings
-                </div>
-                {isSettingsOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-
-              {isSettingsOpen && (
-                <div className="space-y-4 animate-in fade-in duration-300">
-                  <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2"><Rotate3d size={12} className="text-zinc-500" /><span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">Auto Rotate</span></div>
-                    <button onClick={toggleAutoRotate} className={`w-10 h-5 rounded-full transition-all duration-500 relative border ${settings.autoRotate ? 'bg-amber-600 border-amber-400 shadow-[0_0_10px_rgba(217,119,6,0.3)]' : 'bg-zinc-900 border-zinc-800'}`}><div className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-all duration-500 ${settings.autoRotate ? 'translate-x-5' : 'translate-x-0'}`} /></button>
-                  </div>
-
-                  <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2"><GridIcon size={12} className="text-zinc-500" /><span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">Geo Grid</span></div>
-                    <button onClick={toggleGrid} className={`w-10 h-5 rounded-full transition-all duration-500 relative border ${settings.showGrid ? 'bg-emerald-600 border-emerald-400 shadow-[0_0_10px_rgba(16,185,129,0.3)]' : 'bg-zinc-900 border-zinc-800'}`}><div className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-all duration-500 ${settings.showGrid ? 'translate-x-5' : 'translate-x-0'}`} /></button>
-                  </div>
-
-                  <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2"><Cloud size={12} className="text-zinc-500" /><span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">Atmosphere</span></div>
-                    <button onClick={toggleAtmosphere} className={`w-10 h-5 rounded-full transition-all duration-500 relative border ${settings.viewMode === 'SPHERE' && settings.showAtmosphere ? 'bg-blue-600 border-blue-400 shadow-[0_0_10px_rgba(37,99,235,0.3)]' : 'bg-zinc-900 border-zinc-800'}`}><div className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-all duration-500 ${settings.viewMode === 'SPHERE' && settings.showAtmosphere ? 'translate-x-5' : 'translate-x-0'}`} /></button>
-                  </div>
-
-                  <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2"><Star size={12} className="text-zinc-500" /><span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">Stars</span></div>
-                    <button onClick={toggleStars} className={`w-10 h-5 rounded-full transition-all duration-500 relative border ${settings.showStars ? 'bg-purple-600 border-purple-400 shadow-[0_0_10px_rgba(147,51,234,0.3)]' : 'bg-zinc-900 border-zinc-800'}`}><div className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-all duration-500 ${settings.showStars ? 'translate-x-5' : 'translate-x-0'}`} /></button>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-4">
-              <button
-                onClick={() => setIsTimeDateOpen(!isTimeDateOpen)}
-                className="w-full flex items-center justify-between text-[9px] font-black text-zinc-600 uppercase tracking-[0.3em] hover:text-zinc-400 transition-colors"
-              >
-                <div className="flex items-center gap-2">
-                  <Sun size={12} />
-                  Day/Night & Time
-                </div>
-                {isTimeDateOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              </button>
-
-              {isTimeDateOpen && (
-                <div className="space-y-4 animate-in fade-in duration-300">
-                  <div className="flex items-center justify-between px-2">
-                    <div className="flex items-center gap-2"><Sun size={12} className="text-zinc-500" /><span className="text-[9px] font-bold text-zinc-500 uppercase tracking-widest">Day/Night</span></div>
-                    <button onClick={toggleDayNight} className={`w-10 h-5 rounded-full transition-all duration-500 relative border ${settings.showDayNight ? 'bg-yellow-600 border-yellow-400 shadow-[0_0_10px_rgba(202,138,4,0.3)]' : 'bg-zinc-900 border-zinc-800'}`}><div className={`absolute top-0.5 left-0.5 w-3 h-3 bg-white rounded-full transition-all duration-500 ${settings.showDayNight ? 'translate-x-5' : 'translate-x-0'}`} /></button>
-                  </div>
-
-                  {settings.showDayNight && (
-                    <>
-                      <div className="px-2">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <Clock size={10} className="text-zinc-600" />
-                            <span className="text-[8px] font-bold text-zinc-600 uppercase tracking-widest">Time</span>
-                          </div>
-                          <span className="text-[9px] font-mono text-yellow-500">{formatTime(settings.timeOfDay)}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="0"
-                          max="24"
-                          step="0.1"
-                          value={settings.timeOfDay}
-                          onChange={(e) => setTimeOfDay(parseFloat(e.target.value))}
-                          className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-yellow-500"
-                        />
-                      </div>
-                      <div className="px-2">
-                        <div className="flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <Calendar size={10} className="text-zinc-600" />
-                            <span className="text-[8px] font-bold text-zinc-600 uppercase tracking-widest">Date</span>
-                          </div>
-                          <span className="text-[9px] font-mono text-yellow-500">{dayOfYearToDate(settings.dayOfYear)}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min="1"
-                          max="365"
-                          step="1"
-                          value={settings.dayOfYear}
-                          onChange={(e) => setDayOfYear(parseInt(e.target.value))}
-                          className="w-full h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer accent-yellow-500"
-                        />
-                      </div>
-                      <div className="pt-2">
-                        <button onClick={resetTimeToCurrent} className="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-yellow-600/20 hover:bg-yellow-600/30 border border-yellow-600/40 transition-all duration-300 text-yellow-500 hover:text-yellow-400">
-                          <RotateCcw size={12} />
-                          <span className="text-[9px] font-bold uppercase tracking-widest">Reset to Current</span>
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="pt-6">
-              <button onClick={resetOrbit} className="w-full flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition-all duration-300 text-zinc-400 hover:text-zinc-200">
-                <RotateCcw size={12} />
-                <span className="text-[9px] font-bold uppercase tracking-widest">Reset Orbit</span>
-              </button>
-            </div>
-
-            <div className="pt-10 border-t border-white/5">
-              <div className="flex items-start gap-4 p-5 bg-blue-500/[0.02] border border-blue-500/10 rounded-2xl">
-                <Info className="text-blue-500/60 shrink-0 mt-0.5" size={16} />
-                <p className="text-[10px] text-zinc-500 leading-relaxed font-medium">
-                  Licensed under <a href="https://github.com/arand4/Projection-lab/blob/main/LICENSE" target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:text-blue-300 underline">GNU GPL v3</a>. View source on <a href="https://github.com/arand4/Projection-lab" target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:text-blue-300 underline">GitHub</a>.
-                </p>
-              </div>
-            </div>
-          </section>
-          <div className="mt-auto pt-6 text-[8px] text-zinc-800 text-center font-mono uppercase tracking-[0.5em]">Projection Lab v43</div>
+          {/* footer */}
+          <footer className="px-5 py-3 border-t border-white/[0.06] flex items-center gap-3">
+            <button onClick={() => setResetOrbitTrigger((t) => t + 1)} className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.08] text-xs text-zinc-300 transition-colors">
+              <RotateCcw size={13} /> Reset view
+            </button>
+            <a href="https://github.com/arand4/Projection-lab" target="_blank" rel="noopener noreferrer" className="ml-auto flex items-center gap-1.5 text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors">
+              <Github size={13} /> Source · GPL v3
+            </a>
+          </footer>
         </div>
       </aside>
     </div>

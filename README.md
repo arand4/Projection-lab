@@ -9,13 +9,14 @@ Link: https://arand4.github.io/Projection-lab/
 
 ## Features
 
-### 🌍 Map Layers
-- **NASA Blue Marble** - High-resolution cloudless Earth imagery from NASA
-- **NASA VIIRS** - Daily updated satellite imagery from NASA EOSDIS
-- **OpenTopoMap** - Detailed topographic maps
-- **Humanitarian** - HOT (Humanitarian OpenStreetMap Team) style
-- **OSM Standard** - OpenStreetMap standard style
-- **Carto Dark** - Dark theme cartography
+### 🌍 Map Layers (no API keys needed)
+- **Satellite** - NASA Blue Marble for the whole Earth, Esri World Imagery down to street level when zoomed in
+- **NASA daily** - Yesterday's satellite imagery (VIIRS on NOAA-20) from NASA EOSDIS
+- **Topographic** - OpenTopoMap
+- **OpenStreetMap** - Standard OSM style
+- **Esri Topo** - Esri World Topographic Map
+- **Dark** - Esri Dark Gray Canvas
+- **Overlays** - Place names (Esri), hiking, cycling and mountain-bike routes (Waymarked Trails), railways (OpenRailwayMap)
 
 ### 🗺️ 2D Projections
 - Standard (Plate Carrée)
@@ -33,16 +34,23 @@ Link: https://arand4.github.io/Projection-lab/
 - Torus
 
 ### ✨ Visual Features
-- **Day/Night Terminator** - Real-time day/night shadow based on sun position
-- **Time & Date Controls** - Adjust time of day and date to see how sunlight changes
-- **Sun Visualization** - Sun that is visible with (Sphere, Cylinder, Cone modes)
-- **Specular Reflection** - Sun glint on oceans in 3D modes
-- **Atmospheric Effects** - Subtle atmospheric glow on sphere projection with manual toggle
-- **Grid Overlay** - Optional coordinate grid for reference
-- **Smooth Morphing** - Seamless transitions between projections
-- **Interactive Controls** - Orbit camera with zoom and rotation (swapped controls for 2D/3D)
-- **Star Field** - Ambient space background with toggle
-- **Reset Orbit** - One-click camera angle reset
+- **Zoom-dependent detail** - Map tiles load in finer and finer detail as you zoom, on every projection and 3D shape
+- **Map-style controls** - The point you grab stays under the cursor; flick and let go to spin; zoom goes towards the cursor, right down to street level
+- **Tilt and turn** - Shift-, Ctrl- or right-drag (two fingers on touch) tilts the view like Google Earth; a compass shows the heading and resets the view
+- **Terrain shading** - Choose hillshade or sun shadows (never both). Mountains cast shadows for the chosen time and date, traced towards the sun over real elevation data (true heights, Earth's curvature, soft edges)
+- **Clean morphs** - 3D shapes curl out of the flat map; globe, cylinder, cone and disc morph directly into each other
+- **Terrain** - Relief (3D heights with a fine mesh close up, hillshading; exaggeration when zoomed out, true heights close up) and colour-by-height, from real elevation data
+- **Water effect** - Moving ripples, sky reflections and sun glitter on seas and lakes
+- **Day/Night with city lights** - Real-time terminator with warm twilight, and NASA Black Marble city lights
+- **Clouds** - Volumetric clouds from current weather (Open-Meteo cloud cover, refreshed every 30 minutes)
+- **Auroras** - Around both magnetic poles on the night side, sized and brightened by live NOAA activity, strongest near the equinoxes
+- **Disc world ice** - Icicles hanging off the rim of the disc
+- **Atmosphere on every 3D shape**
+- **Sky and haze** - Low down you see a blue sky (warm at sunrise and sunset, dark at night) and distant land fading into haze
+- **Atmosphere, sun glint, stars and Milky Way**
+- **Grid overlay** - Thin graticule every 15° with a highlighted equator
+- **Remembers your settings** between visits
+- Slow-motion morphs for a closer look: add `?morphspeed=0.25` to the address
 
 ## Technologies
 
@@ -56,12 +64,13 @@ Link: https://arand4.github.io/Projection-lab/
 
 ### Map Data
 - [NASA Blue Marble](https://visibleearth.nasa.gov/collection/1484/blue-marble) - Imagery courtesy of NASA's Earth Observatory
-- [NASA EOSDIS GIBS](https://earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs) - VIIRS satellite imagery
+- [NASA EOSDIS GIBS](https://earthdata.nasa.gov/eosdis/science-system-description/eosdis-components/gibs) - VIIRS satellite imagery and Black Marble night lights
 - [OpenTopoMap](https://opentopomap.org/)
 - [SRTM](https://www2.jpl.nasa.gov/srtm/)
-- [Humanitarian OSM Team](https://www.hotosm.org/)
+- [Esri](https://www.esri.com/en-us/legal/terms/data-attributions) - World Imagery, World Topo Map, Dark Gray Canvas, Boundaries and Places
+- [AWS Terrain Tiles](https://github.com/tilezen/joerd/blob/master/docs/attribution.md) - elevation (SRTM, GMTED2010, ETOPO1 and others)
+- [Waymarked Trails](https://waymarkedtrails.org/) and [OpenRailwayMap](https://www.openrailwaymap.org/)
 - © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
-- [CARTO](https://carto.com/attributions)
 
 ## License
 
