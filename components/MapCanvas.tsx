@@ -4,6 +4,7 @@ import { MapSettings } from '../types';
 import AttributionOverlay from './AttributionOverlay';
 import { ClipLayer, clipGlsl, tileLoader, groundHeight } from './tiles';
 import { MapControls } from './controls';
+import { subsolarPoint } from './sun';
 import { BASE_MAPS, OVERLAYS, ELEVATION, WATER_MASK, NIGHT_LIGHTS, skiResortSource } from './sources';
 
 interface MapCanvasProps {
@@ -1161,7 +1162,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
     } else {
       material.uniforms.uUseStatic.value = 0;
     }
-    return () => { cancelled = true; };
+    return () => { cancelled = true; staticLoadingRef.current = false; };
   }, [settings.mapLayer, sceneId]);
 
   // Overlay
@@ -1169,7 +1170,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
     const layers = layersRef.current;
     const material = materialRef.current;
     if (!layers || !material) return;
-    const src = settings.overlayLayer === 'NONE' ? null : settings.overlayLayer === 'PISTES' ? skiResortSource(() => { layersRef.current?.overlay.setSource(skiResortSource()); lodKickRef.current++; }) : OVERLAYS[settings.overlayLayer];
+    const src = settings.overlayLayer === 'NONE' ? null : settings.overlayLayer === 'PISTES' ? skiResortSource(() => { if (settingsRef.current.overlayLayer !== 'PISTES') return; layersRef.current?.overlay.setSource(skiResortSource()); lodKickRef.current++; }) : OVERLAYS[settings.overlayLayer];
     layers.overlay.setSource(src);
     switchAtRef.current = performance.now();
     material.uniforms.uOverlayOn.value = src ? 1 : 0;
@@ -1667,6 +1668,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
     let cloudsLoaded = false;
     let cloudsLoading = false;
     let cloudsFetchedAt = 0;
+    let cloudsTriedAt = -Infinity;
     function upsampleCover() {
       // Catmull-Rom upsampling (wraps around in longitude)
       const cr = (p0: number, p1: number, p2: number, p3: number, t: number) =>
@@ -1699,8 +1701,9 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       }
     } catch { /* no cache */ }
     const loadClouds = () => {
-      if (cloudsLoading) return;
+      if (cloudsLoading || performance.now() - cloudsTriedAt < 60_000) return; // failed tries wait a minute
       cloudsLoading = true;
+      cloudsTriedAt = performance.now();
       const lats: number[] = [], lons: number[] = [];
       for (let j = 0; j < 17; j++) for (let i = 0; i < 36; i++) { lats.push(-80 + j * 10); lons.push(-180 + i * 10); }
       const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats.join(',')}&longitude=${lons.join(',')}&current=cloud_cover_low,cloud_cover_mid,cloud_cover_high`;
@@ -1997,12 +2000,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
       // ---------- sun position from time and date ----------
       const hours = s.timeOfDay ?? 12;
       const dayOfYear = s.dayOfYear ?? 1;
-      // NOAA solar position: declination and equation of time (accurate to about a minute)
-      const gam = (2 * Math.PI / 365) * (dayOfYear - 1 + (hours - 12) / 24);
-      const decl = 0.006918 - 0.399912 * Math.cos(gam) + 0.070257 * Math.sin(gam) - 0.006758 * Math.cos(2 * gam)
-        + 0.000907 * Math.sin(2 * gam) - 0.002697 * Math.cos(3 * gam) + 0.00148 * Math.sin(3 * gam);
-      const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(gam) - 0.032077 * Math.sin(gam) - 0.014615 * Math.cos(2 * gam) - 0.040849 * Math.sin(2 * gam));
-      const sunLon = (-15 * (hours - 12 + eqTime / 60)) * (Math.PI / 180);
+      const { decl, lon: sunLon } = subsolarPoint(hours, dayOfYear);
       sunDirection.set(Math.cos(decl) * Math.sin(sunLon), Math.sin(decl), Math.cos(decl) * Math.cos(sunLon)).normalize();
 
       const settled = revTarget && progress.rev > 0.98 && weights[revTarget] > 0.98;
@@ -2082,7 +2080,7 @@ const MapCanvas: React.FC<MapCanvasProps> = ({ settings, sidebarOffset, resetOrb
         auroraMaterial.uniforms.uSun.value.copy(sunDirection);
       }
 
-      // Clouds: globe only, refreshed every 30 minutes
+      // Clouds: globe only, refreshed every 3 hours
       {
         const globeDone = mode === 'SPHERE' && progress.rev > 0.99 && weights.sphere > 0.99;
         if (s.showClouds && (!cloudsLoaded || performance.now() - cloudsFetchedAt > CLOUD_REFRESH)) loadClouds();

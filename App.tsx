@@ -126,8 +126,6 @@ const Slider: React.FC<{ label: string; value: number; min: number; max: number;
 /* ---------- app ---------- */
 const App: React.FC = () => {
   const [settings, setSettings] = useState<MapSettings>(() => ({
-    zoom: 1.0,
-    rotation: { x: 0, y: 0 },
     showGrid: true,
     showAtmosphere: true,
     showStars: true,

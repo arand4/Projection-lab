@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-08 — Fixes and clean-up
+
+- **Clouds:** if the weather download fails, the app now waits a minute before trying again, instead of retrying non-stop and using up the daily allowance.
+- **Loading spinner** no longer gets stuck when you switch away from Satellite before its world picture has loaded.
+- **Ski pistes:** switching to another overlay while the resort list is still loading no longer brings the ski markers back.
+- **Map tiles** that fail to load (for example during a short signal drop) are tried again after a minute instead of staying blurry.
+- Removed leftovers from the starter template (Gemini code, unused settings) and the broken deploy workflow; added a test for the sun position (`npm test`).
+
 ## 2026-11-27 — Clouds and fixes
 
 - **Nicer clouds.** Puffy low cloud, smooth mid-level sheets and thin streaky cirrus, with thin veils at the edges and thicker cores. Weather-system swirls from far away, small cumulus cells close up. Brighter sunlit tops, softer shading, a bright rim towards the sun.

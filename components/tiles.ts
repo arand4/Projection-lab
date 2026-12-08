@@ -31,7 +31,7 @@ interface Job { url: string; priority: number; cbs: Callback[]; validate?: TileS
 
 class TileLoader {
   private cache = new Map<string, HTMLImageElement>();
-  private failed = new Set<string>();
+  private failed = new Map<string, number>(); // url -> when it failed; tried again after a minute
   private pending = new Map<string, Job>();
   private queue: Job[] = [];
   private active = 0;
@@ -47,7 +47,9 @@ class TileLoader {
   request(url: string, z: number, priority: number, cb: Callback, validate?: TileSource['validate']) {
     const hit = this.cache.get(url);
     if (hit) { this.cache.delete(url); this.cache.set(url, hit); cb(hit); return; }
-    if (this.failed.has(url)) { cb(null); return; }
+    const failedAt = this.failed.get(url);
+    if (failedAt !== undefined && performance.now() - failedAt < 60_000) { cb(null); return; }
+    this.failed.delete(url);
     const job = this.pending.get(url);
     if (job) { job.cbs.push(cb); job.priority = Math.min(job.priority, priority); return; }
     const j: Job = { url, priority, cbs: [cb], validate, z };
@@ -100,7 +102,7 @@ class TileLoader {
           this.cache.set(job.url, img);
           if (this.cache.size > this.maxCache) this.cache.delete(this.cache.keys().next().value as string);
         } else {
-          this.failed.add(job.url);
+          this.failed.set(job.url, performance.now());
         }
         job.cbs.forEach((cb) => cb(ok ? img : null));
         this.pump();

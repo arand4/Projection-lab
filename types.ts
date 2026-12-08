@@ -1,8 +1,3 @@
-export interface Vector2 {
-  x: number;
-  y: number;
-}
-
 export type ViewMode =
   | 'STANDARD'
   | 'MERCATOR'
@@ -38,8 +33,6 @@ export type OverlayLayer = 'NONE' | 'PLACE_LABELS' | 'ROADS' | 'BORDERS' | 'HIKI
 export type Shading = 'NONE' | 'HILLSHADE' | 'SHADOWS';
 
 export interface MapSettings {
-  zoom: number;
-  rotation: Vector2;
   showGrid: boolean;
   showAtmosphere: boolean;
   showStars: boolean;
